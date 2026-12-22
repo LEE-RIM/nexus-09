@@ -1,6 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { addDeleteMessageButton, addReactionControls, addReportButton, initCommunityFeatures } from "./community-features.js";
 import { createReplyAction, createReplyPreview, createReplyQuote, loadReplyTargets } from "./chat-replies.js";
+import { initCalls } from "./call-client.js";
 
 const settings = window.NEXUS_CONFIG;
 const supabase = createClient(settings.supabaseUrl, settings.supabaseAnonKey, {
@@ -31,6 +32,29 @@ let communityFeatures;
 let qrCodeModulePromise;
 let pendingGroupReply = null;
 let pendingPowerRoomReply = null;
+const chatMediaBucket = "nexus09-chat-media";
+const chatMediaMaxImageBytes = 10 * 1024 * 1024;
+const chatMediaMaxVideoBytes = 50 * 1024 * 1024;
+const chatMediaMaxVideoSeconds = 60;
+const selectedChatMediaFiles = new WeakMap();
+const chatMediaTypes = new Map([
+  ["image/jpeg", { category: "image", extension: "jpg", contentType: "image/jpeg" }],
+  ["image/png", { category: "image", extension: "png", contentType: "image/png" }],
+  ["image/webp", { category: "image", extension: "webp", contentType: "image/webp" }],
+  ["image/gif", { category: "image", extension: "gif", contentType: "image/gif" }],
+  ["video/mp4", { category: "video", extension: "mp4", contentType: "video/mp4" }],
+  ["video/webm", { category: "video", extension: "webm", contentType: "video/webm" }],
+  ["video/quicktime", { category: "video", extension: "mov", contentType: "video/quicktime" }],
+  ["video/3gpp", { category: "video", extension: "3gp", contentType: "video/3gpp" }]
+]);
+const calls = initCalls({
+  supabase,
+  getCurrentProfile: () => currentProfile,
+  getActiveRoom: () => activeRoom,
+  getRoomUnlockedUntil: () => roomUnlockedUntil,
+  getPowerRoomExpiresAt: () => powerRoomExpiresAt,
+  showToast: (message) => showToast(message)
+});
 
 document.body.classList.add("real-mode");
 const demoBanner = document.querySelector(".demo-banner");
@@ -310,6 +334,14 @@ async function initializeMemberProfile(user) {
       getMembers: () => profilesCache,
       showToast,
       openDialog,
+      canCallMembers: calls.isAvailable,
+      callMember: (profile, callType) => calls.callMember(profile, callType),
+      bindChatMediaPicker,
+      getChatMediaFile: (input) => selectedChatMediaFiles.get(input) || null,
+      clearChatMediaSelection,
+      insertChatMessageWithMedia,
+      addSignedMediaUrls,
+      createChatMediaElement,
       refreshMembers: loadRoster,
       updateCurrentProfile: (updatedProfile) => {
         currentProfile = updatedProfile;
@@ -320,6 +352,7 @@ async function initializeMemberProfile(user) {
   }
   await communityFeatures.initialize(profile);
   subscribePresence();
+  await calls.initialize();
 }
 
 async function loadRoster() {
@@ -344,6 +377,7 @@ async function loadRoster() {
       document.querySelector("#powerRoomDialog").close();
       void removePowerRoomChannel();
     }
+    calls.refreshControls();
     if (communityFeatures) await communityFeatures.initialize(currentProfile);
   }
   const total = count ?? roster.length;
@@ -629,6 +663,10 @@ function showMember(member) {
   const messageButton = document.querySelector("#memberDmButton");
   messageButton.dataset.memberId = member.userId || "";
   messageButton.hidden = !member.userId || member.userId === currentProfile?.id;
+  const memberCallActions = document.querySelector("#memberCallActions");
+  memberCallActions.hidden = !calls.isAvailable || !member.userId || member.userId === currentProfile?.id;
+  document.querySelector("#memberVoiceCallButton").dataset.memberId = member.userId || "";
+  document.querySelector("#memberVideoCallButton").dataset.memberId = member.userId || "";
   document.querySelector("#memberPassButton").hidden =
     member.accountRole !== "member" || member.userId !== currentProfile?.id;
   openDialog(document.querySelector("#memberDialog"));
@@ -801,7 +839,7 @@ function showDestination(destination) {
 async function loadRooms() {
   const { data, error } = await supabase
     .from("rooms")
-    .select("id,name,is_default,is_active,created_at")
+    .select("id,name,is_default,is_active,requires_code,created_at")
     .order("is_default", { ascending: false })
     .order("created_at", { ascending: true });
   if (error) throw error;
@@ -831,9 +869,15 @@ async function openRoomPicker() {
       const name = document.createElement("strong");
       name.textContent = room.name;
       const note = document.createElement("small");
-      note.textContent = `${room.is_default ? "MAIN ROOM" : "PRIVATE ROOM"} · CODE REQUIRED`;
+      note.textContent = `${room.is_default ? "MAIN ROOM" : "PRIVATE ROOM"} · ${room.requires_code ? "CODE REQUIRED" : "OPEN TO MEMBERS"}`;
       button.append(name, note);
-      button.addEventListener("click", () => requestRoomAccess(room));
+      button.addEventListener("click", () => {
+        if (room.requires_code) {
+          requestRoomAccess(room);
+        } else {
+          void openUnlockedRoom(room);
+        }
+      });
       return button;
     }));
   } catch (error) {
@@ -855,8 +899,24 @@ function requestRoomAccess(room) {
   window.setTimeout(() => document.querySelector("#accessCode").focus(), 30);
 }
 
-async function unlockRoom(roomId, roomCode) {
-  const { data, error } = await supabase.functions.invoke("unlock-room", { body: { roomId, roomCode } });
+async function openUnlockedRoom(room) {
+  pendingRoom = room;
+  try {
+    await unlockRoom(room.id, "", true);
+    document.querySelector("#roomsDialog").close();
+    const destination = pendingDestination || "inner";
+    pendingDestination = null;
+    showDestination(destination);
+  } catch (error) {
+    console.error("Could not open an unlocked NEXUS-09 room.", error);
+    showToast(friendlyError(error, "This room could not be opened."));
+  }
+}
+
+async function unlockRoom(roomId, roomCode, noCode = false) {
+  const { data, error } = noCode
+    ? await supabase.functions.invoke("manage-rooms", { body: { action: "unlock_open", roomId } })
+    : await supabase.functions.invoke("unlock-room", { body: { roomId, roomCode } });
   if (error) throw new Error(await edgeFunctionError(error, data, "Room code could not be checked."));
   if (data?.error) throw new Error(data.error);
   if (!data?.unlocked || !data.expiresAt || data.roomId !== roomId) {
@@ -876,11 +936,14 @@ async function unlockRoom(roomId, roomCode) {
   activeRoom = pendingRoom;
   pendingRoom = null;
   roomUnlockedUntil = expiresAt;
+  calls.refreshControls();
   document.querySelector("#activeRoomName").textContent = `#${activeRoom.name.toUpperCase()}`;
+  document.querySelector("#chatRoomHeading").textContent = activeRoom.name;
   window.clearTimeout(roomExpiryTimer);
   roomExpiryTimer = window.setTimeout(() => {
     roomUnlockedUntil = 0;
     activeRoom = null;
+    calls.refreshControls();
     setReplyDraft("group", null);
     const channel = messagesChannel;
     messagesChannel = null;
@@ -905,6 +968,14 @@ document.querySelector("#membersNav").addEventListener("click", () => openDialog
 document.querySelector("#viewMembersButton").addEventListener("click", () => openDialog(document.querySelector("#rosterDialog")));
 document.querySelector("#allMembersButton").addEventListener("click", () => openDialog(document.querySelector("#rosterDialog")));
 document.querySelector("#profileButton").addEventListener("click", () => currentProfile && showMember(toMember(currentProfile)));
+document.querySelector("#memberVoiceCallButton").addEventListener("click", () => {
+  const member = profilesCache.find((profile) => profile.id === document.querySelector("#memberVoiceCallButton").dataset.memberId);
+  if (member) void calls.callMember(member, "audio");
+});
+document.querySelector("#memberVideoCallButton").addEventListener("click", () => {
+  const member = profilesCache.find((profile) => profile.id === document.querySelector("#memberVideoCallButton").dataset.memberId);
+  if (member) void calls.callMember(member, "video");
+});
 
 document.querySelector("#accessForm").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -931,11 +1002,25 @@ document.querySelector("#accessForm").addEventListener("submit", async (event) =
 
 document.querySelector("#manageRoomsButton").addEventListener("click", () => {
   if (!["owner", "sub_owner"].includes(currentProfile?.role)) return;
-  document.querySelector("#createRoomForm").reset();
+  const form = document.querySelector("#createRoomForm");
+  form.reset();
+  syncRoomCodeField();
   document.querySelector("#manageRoomsError").textContent = "";
   openDialog(document.querySelector("#manageRoomsDialog"));
   void loadManagedRooms();
 });
+
+function syncRoomCodeField() {
+  const required = document.querySelector("#requireRoomCode").checked;
+  const codeInput = document.querySelector("#newRoomCode");
+  const codeField = document.querySelector(".room-code-field");
+  codeInput.required = required;
+  codeInput.disabled = !required;
+  codeField.hidden = !required;
+  if (!required) codeInput.value = "";
+}
+
+document.querySelector("#requireRoomCode").addEventListener("change", syncRoomCodeField);
 
 async function loadManagedRooms() {
   const list = document.querySelector("#managedRoomList");
@@ -949,13 +1034,24 @@ async function loadManagedRooms() {
       const status = document.createElement("small");
       status.textContent = room.is_active ? "ACTIVE" : "ARCHIVED";
       row.append(name, status);
-      if (room.is_active && !room.is_default) {
-        const archive = document.createElement("button");
-        archive.type = "button";
-        archive.className = "feature-action-button";
-        archive.textContent = "ARCHIVE";
-        archive.addEventListener("click", () => void archiveRoom(room.id));
-        row.append(archive);
+      if (!room.is_default) {
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "feature-action-button";
+        toggle.textContent = room.is_active ? "ARCHIVE" : "REACTIVATE";
+        toggle.addEventListener("click", () => {
+          if (room.is_active) void archiveRoom(room.id);
+          else void reactivateRoom(room.id);
+        });
+        row.append(toggle);
+        if (currentProfile?.role === "owner") {
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.className = "feature-action-button destructive-action";
+          remove.textContent = "DELETE";
+          remove.addEventListener("click", () => void deleteRoom(room.id, room.name));
+          row.append(remove);
+        }
       }
       return row;
     }));
@@ -965,6 +1061,21 @@ async function loadManagedRooms() {
   }
 }
 
+async function closeRoomIfOpen(roomId) {
+  if (activeRoom?.id !== roomId) return;
+  roomUnlockedUntil = 0;
+  activeRoom = null;
+  setReplyDraft("group", null);
+  if (messagesChannel) {
+    const channel = messagesChannel;
+    messagesChannel = null;
+    const status = await supabase.removeChannel(channel);
+    if (status !== "ok") console.error("Could not close the unavailable room channel.", status);
+  }
+  document.querySelector("#chatDialog").close();
+  calls.refreshControls();
+}
+
 async function archiveRoom(roomId) {
   try {
     const { data, error } = await supabase.functions.invoke("manage-rooms", {
@@ -972,24 +1083,50 @@ async function archiveRoom(roomId) {
     });
     if (error) throw new Error(await edgeFunctionError(error, data, "Room could not be archived."));
     if (data?.error) throw new Error(data.error);
-    if (activeRoom?.id === roomId) {
-      roomUnlockedUntil = 0;
-      activeRoom = null;
-      setReplyDraft("group", null);
-      if (messagesChannel) {
-        const channel = messagesChannel;
-        messagesChannel = null;
-        const status = await supabase.removeChannel(channel);
-        if (status !== "ok") console.error("Could not close the archived room channel.", status);
-      }
-      document.querySelector("#chatDialog").close();
-    }
+    await closeRoomIfOpen(roomId);
     await loadManagedRooms();
     showToast("Room archived. Its saved messages have been kept.");
   } catch (error) {
     console.error("Could not archive a NEXUS-09 room.", error);
     document.querySelector("#manageRoomsError").textContent =
       friendlyError(error, "The room could not be archived. Try again.");
+  }
+}
+
+async function reactivateRoom(roomId) {
+  try {
+    const { data, error } = await supabase.functions.invoke("manage-rooms", {
+      body: { action: "activate", roomId }
+    });
+    if (error) throw new Error(await edgeFunctionError(error, data, "Room could not be reactivated."));
+    if (data?.error) throw new Error(data.error);
+    await loadManagedRooms();
+    showToast("Room reactivated. Members can unlock it again.");
+  } catch (error) {
+    console.error("Could not reactivate a NEXUS-09 room.", error);
+    document.querySelector("#manageRoomsError").textContent =
+      friendlyError(error, "The room could not be reactivated. Try again.");
+  }
+}
+
+async function deleteRoom(roomId, roomName) {
+  const confirmed = window.confirm(
+    `Permanently delete "${roomName}" and all its saved messages, attachments, access sessions, and room-call history? This cannot be undone.`
+  );
+  if (!confirmed) return;
+  try {
+    const { data, error } = await supabase.functions.invoke("manage-rooms", {
+      body: { action: "delete", roomId }
+    });
+    if (error) throw new Error(await edgeFunctionError(error, data, "Room could not be deleted."));
+    if (data?.error) throw new Error(data.error);
+    await closeRoomIfOpen(roomId);
+    await loadManagedRooms();
+    showToast(`Room "${roomName}" and its saved content were permanently deleted.`);
+  } catch (error) {
+    console.error("Could not permanently delete a NEXUS-09 room.", error);
+    document.querySelector("#manageRoomsError").textContent =
+      friendlyError(error, "The room could not be deleted. Try again.");
   }
 }
 
@@ -1006,12 +1143,14 @@ document.querySelector("#createRoomForm").addEventListener("submit", async (even
       body: {
         action: "create",
         name: document.querySelector("#newRoomName").value,
+        requiresCode: document.querySelector("#requireRoomCode").checked,
         roomCode: document.querySelector("#newRoomCode").value
       }
     });
     if (error) throw new Error(await edgeFunctionError(error, data, "Room could not be created."));
     if (data?.error) throw new Error(data.error);
     form.reset();
+    syncRoomCodeField();
     await loadManagedRooms();
     showToast("Private room created. Share its code only with intended members.");
   } catch (error) {
@@ -1026,6 +1165,210 @@ document.querySelector("#switchRoomButton").addEventListener("click", () => {
   pendingDestination = "chat";
   void openRoomPicker();
 });
+document.querySelector("#chatBackButton").addEventListener("click", () => {
+  pendingDestination = "chat";
+  void openRoomPicker();
+});
+document.querySelector("#powerRoomBackButton").addEventListener("click", () => {
+  document.querySelector("#powerRoomDialog").close();
+});
+
+function getChatMediaInfo(file) {
+  const extension = file.name.split(".").pop()?.toLowerCase();
+  const byExtension = {
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    webp: "image/webp",
+    gif: "image/gif",
+    mp4: "video/mp4",
+    webm: "video/webm",
+    mov: "video/quicktime",
+    "3gp": "video/3gpp"
+  };
+  const contentType = chatMediaTypes.has(file.type)
+    ? file.type
+    : byExtension[extension] || "";
+  const info = chatMediaTypes.get(contentType);
+  if (!info) throw new Error("Choose a supported photo or video file.");
+  const maxBytes = info.category === "image" ? chatMediaMaxImageBytes : chatMediaMaxVideoBytes;
+  if (file.size <= 0 || file.size > maxBytes) {
+    throw new Error(info.category === "image"
+      ? "Photos must be 10 MB or smaller."
+      : "Videos must be 50 MB or smaller.");
+  }
+  return info;
+}
+
+async function validateChatVideoDuration(file) {
+  const info = getChatMediaInfo(file);
+  if (info.category !== "video") return;
+  const url = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.preload = "metadata";
+  try {
+    const duration = await new Promise((resolve, reject) => {
+      const timeout = window.setTimeout(() => reject(new Error("Video duration could not be checked.")), 10_000);
+      video.onloadedmetadata = () => {
+        window.clearTimeout(timeout);
+        resolve(video.duration);
+      };
+      video.onerror = () => {
+        window.clearTimeout(timeout);
+        reject(new Error("This video file could not be opened."));
+      };
+      video.src = url;
+    });
+    if (!Number.isFinite(duration) || duration <= 0 || duration > chatMediaMaxVideoSeconds) {
+      throw new Error("Videos must be 60 seconds or shorter.");
+    }
+  } finally {
+    video.removeAttribute("src");
+    URL.revokeObjectURL(url);
+  }
+}
+
+function clearChatMediaSelection(input, preview, status) {
+  selectedChatMediaFiles.delete(input);
+  input.value = "";
+  preview.replaceChildren();
+  preview.hidden = true;
+  status.textContent = "";
+  status.hidden = true;
+}
+
+function bindChatMediaPicker(inputId, buttonId, previewId, statusId) {
+  const input = document.querySelector(inputId);
+  const picker = document.querySelector(buttonId);
+  const preview = document.querySelector(previewId);
+  const status = document.querySelector(statusId);
+  const reset = () => clearChatMediaSelection(input, preview, status);
+  picker.addEventListener("click", () => input.click());
+  input.addEventListener("change", async () => {
+    const file = input.files?.[0];
+    if (!file) {
+      reset();
+      return;
+    }
+    selectedChatMediaFiles.set(input, file);
+    picker.disabled = true;
+    status.textContent = "Checking attachment…";
+    status.hidden = false;
+    try {
+      const info = getChatMediaInfo(file);
+      await validateChatVideoDuration(file);
+      const description = document.createElement("span");
+      description.textContent = `${info.category === "image" ? "Photo" : "Video"} selected · ${file.name}`;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "REMOVE";
+      remove.setAttribute("aria-label", "Remove selected media");
+      remove.addEventListener("click", reset);
+      preview.replaceChildren(description, remove);
+      preview.hidden = false;
+      status.textContent = `${info.category === "image" ? "Photo" : "Video"} ready. Tap ↑ to send.`;
+    } catch (error) {
+      reset();
+      status.textContent = error.message || "This photo or video cannot be uploaded.";
+      status.hidden = false;
+      showToast(status.textContent);
+    } finally {
+      picker.disabled = false;
+    }
+  });
+}
+
+async function uploadChatMedia(file, scope, roomId) {
+  const info = getChatMediaInfo(file);
+  await validateChatVideoDuration(file);
+  const path = scope === "direct"
+    ? `direct/${roomId}/${currentProfile.id}/${crypto.randomUUID()}.${info.extension}`
+    : `${scope === "power" ? "power" : roomId}/${currentProfile.id}/${crypto.randomUUID()}.${info.extension}`;
+  const { error } = await supabase.storage
+    .from(chatMediaBucket)
+    .upload(path, file, {
+      cacheControl: "0",
+      contentType: info.contentType,
+      upsert: false
+    });
+  if (error) throw error;
+  return { path, mediaType: info.category };
+}
+
+async function insertChatMessageWithMedia(table, values, scope, roomId, file) {
+  let uploadedPath = null;
+  let mediaType = null;
+  try {
+    if (file) {
+      const attachment = await uploadChatMedia(file, scope, roomId);
+      uploadedPath = attachment.path;
+      mediaType = attachment.mediaType;
+    }
+    const { error } = await supabase.from(table).insert({
+      ...values,
+      media_path: uploadedPath,
+      media_type: mediaType
+    });
+    if (error) throw error;
+  } catch (error) {
+    if (uploadedPath) {
+      const { error: cleanupError } = await supabase.storage.from(chatMediaBucket).remove([uploadedPath]);
+      if (cleanupError) {
+        console.error("Could not clean up an unlinked NEXUS-09 chat attachment.", cleanupError);
+      }
+    }
+    throw error;
+  }
+}
+
+async function addSignedMediaUrls(messages, scope) {
+  const paths = [...new Set(messages.map((message) => message.media_path).filter(Boolean))];
+  if (!paths.length) return;
+  const accessExpiry = scope === "power" ? powerRoomExpiresAt : roomUnlockedUntil;
+  const expiresIn = scope === "direct"
+    ? 1800
+    : Math.min(1800, Math.floor((accessExpiry - Date.now()) / 1000) - 5);
+  if (expiresIn < 1) throw new Error("Chat access expired. Unlock the chat again to view attachments.");
+  const { data, error } = await supabase.storage.from(chatMediaBucket).createSignedUrls(paths, expiresIn);
+  if (error) throw error;
+  for (const entry of data || []) {
+    if (entry.error) console.error("Could not create a signed NEXUS-09 media URL.", entry.error);
+  }
+  const signedUrls = new Map((data || [])
+    .filter((entry) => entry.signedUrl)
+    .map((entry) => [entry.path, entry.signedUrl]));
+  for (const message of messages) {
+    if (message.media_path) message.media_url = signedUrls.get(message.media_path) || "";
+  }
+}
+
+function createChatMediaElement(message) {
+  if (!message.media_path) return null;
+  if (!message.media_url) {
+    const unavailable = document.createElement("p");
+    unavailable.className = "chat-message-media-error";
+    unavailable.textContent = "Attachment unavailable. Check your access to this chat.";
+    return unavailable;
+  }
+  if (message.media_type === "image") {
+    const image = document.createElement("img");
+    image.className = "chat-message-media";
+    image.src = message.media_url;
+    image.alt = "Photo shared in this chat";
+    image.loading = "lazy";
+    return image;
+  }
+  if (message.media_type === "video") {
+    const video = document.createElement("video");
+    video.className = "chat-message-media";
+    video.src = message.media_url;
+    video.controls = true;
+    video.playsInline = true;
+    video.preload = "metadata";
+    return video;
+  }
+  return null;
+}
 
 function messageElement(message, reactions = []) {
   const profile = message.profiles || {};
@@ -1067,14 +1410,18 @@ function messageElement(message, reactions = []) {
   const date = new Date(message.created_at);
   time.dateTime = date.toISOString();
   time.textContent = new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" }).format(date);
-  const body = document.createElement("p");
-  body.textContent = message.body;
   heading.append(time);
   copy.append(heading);
   if (message.replyTo) {
     copy.append(createReplyQuote(message.replyTo, () => scrollToMessage("chatThread", "group-message", message.replyTo.id)));
   }
-  copy.append(body);
+  if (message.body) {
+    const body = document.createElement("p");
+    body.textContent = message.body;
+    copy.append(body);
+  }
+  const media = createChatMediaElement(message);
+  if (media) copy.append(media);
   addReactionControls(copy, {
     supabase,
     messageId: message.id,
@@ -1088,6 +1435,7 @@ function messageElement(message, reactions = []) {
     supabase,
     table: "messages",
     messageId: message.id,
+    mediaPath: message.media_path,
     own,
     canModerate: ["owner", "sub_owner"].includes(currentProfile?.role),
     refresh: loadMessages,
@@ -1097,7 +1445,7 @@ function messageElement(message, reactions = []) {
     addReportButton(heading, {
       kind: "group",
       messageId: message.id,
-      body: message.body,
+      body: message.body || (message.media_type === "image" ? "Photo attachment" : "Video attachment"),
       openReport: communityFeatures.openReport
     });
   }
@@ -1120,7 +1468,15 @@ function setReplyDraft(kind, message) {
   container.replaceChildren();
   container.hidden = !message;
   if (message) {
-    container.append(createReplyPreview(message, () => setReplyDraft(kind, null)));
+    const replyMessage = {
+      ...message,
+      body: message.body || (message.media_type === "image"
+        ? "Photo attachment"
+        : message.media_type === "video"
+          ? "Video attachment"
+          : "Original message unavailable")
+    };
+    container.append(createReplyPreview(replyMessage, () => setReplyDraft(kind, null)));
     input.focus();
   }
 }
@@ -1141,13 +1497,14 @@ async function loadMessages() {
   if (!activeRoom || roomUnlockedUntil <= Date.now()) throw new Error("Room access expired. Choose a room and enter its code again.");
   const { data, error } = await supabase
     .from("messages")
-    .select("id,body,created_at,sender_id,reply_to_id,profiles!messages_sender_id_fkey(display_name,handle,role)")
+    .select("id,body,media_path,media_type,created_at,sender_id,reply_to_id,profiles!messages_sender_id_fkey(display_name,handle,role)")
     .eq("room_id", activeRoom.id)
     .order("id", { ascending: false })
     .limit(100);
   if (error) throw error;
   const messages = (data || []).reverse();
-  const replyTargets = await loadReplyTargets(supabase, "messages", "messages_sender_id_fkey", messages);
+  await addSignedMediaUrls(messages, "room");
+  const replyTargets = await loadReplyTargets(supabase, "messages", "messages_sender_id_fkey", messages, true);
   for (const message of messages) message.replyTo = replyTargets.get(message.reply_to_id) || null;
   const ids = messages.map((message) => message.id);
   let reactions = [];
@@ -1197,6 +1554,7 @@ function subscribeToMessages() {
 async function openChat() {
   try {
     if (!activeRoom || roomUnlockedUntil <= Date.now()) throw new Error("Choose a room and enter its code first.");
+    document.querySelector("#chatRoomHeading").textContent = activeRoom.name;
     await loadMessages();
     openDialog(document.querySelector("#chatDialog"));
     window.setTimeout(() => document.querySelector("#chatInput").focus(), 30);
@@ -1237,8 +1595,6 @@ function powerRoomMessageElement(message) {
     minute: "2-digit"
   }).format(date);
   heading.append(name, badge, time);
-  const body = document.createElement("p");
-  body.textContent = message.body;
   const replyQuote = message.replyTo
     ? createReplyQuote(message.replyTo, () => scrollToMessage("powerRoomThread", "power-message", message.replyTo.id))
     : null;
@@ -1258,11 +1614,19 @@ function powerRoomMessageElement(message) {
   });
   copy.append(heading);
   if (replyQuote) copy.append(replyQuote);
-  copy.append(body, createReplyAction(() => setReplyDraft("power", message)), pinButton);
+  if (message.body) {
+    const body = document.createElement("p");
+    body.textContent = message.body;
+    copy.append(body);
+  }
+  const media = createChatMediaElement(message);
+  if (media) copy.append(media);
+  copy.append(createReplyAction(() => setReplyDraft("power", message)), pinButton);
   addDeleteMessageButton(copy, {
     supabase,
     table: "power_room_messages",
     messageId: message.id,
+    mediaPath: message.media_path,
     own,
     canModerate: ["owner", "sub_owner"].includes(currentProfile?.role),
     refresh: loadPowerRoomMessages,
@@ -1278,7 +1642,7 @@ async function loadPowerRoomMessages() {
   }
   const { data, error } = await supabase
     .from("power_room_messages")
-    .select("id,body,created_at,sender_id,reply_to_id,profiles!power_room_messages_sender_id_fkey(display_name,handle,role)")
+    .select("id,body,media_path,media_type,created_at,sender_id,reply_to_id,profiles!power_room_messages_sender_id_fkey(display_name,handle,role)")
     .order("id", { ascending: false })
     .limit(100);
   if (error) throw error;
@@ -1294,14 +1658,15 @@ async function loadPowerRoomMessages() {
   if (pin && !pinnedMessage) {
     const result = await supabase
       .from("power_room_messages")
-      .select("id,body,created_at,sender_id,reply_to_id,profiles!power_room_messages_sender_id_fkey(display_name,handle,role)")
+      .select("id,body,media_path,media_type,created_at,sender_id,reply_to_id,profiles!power_room_messages_sender_id_fkey(display_name,handle,role)")
       .eq("id", pin.message_id)
       .maybeSingle();
     if (result.error) throw result.error;
     pinnedMessage = result.data || null;
     if (pinnedMessage) messages = [...messages, pinnedMessage].sort((a, b) => a.id - b.id);
   }
-  const replyTargets = await loadReplyTargets(supabase, "power_room_messages", "power_room_messages_sender_id_fkey", messages);
+  await addSignedMediaUrls(messages, "power");
+  const replyTargets = await loadReplyTargets(supabase, "power_room_messages", "power_room_messages_sender_id_fkey", messages, true);
   for (const message of messages) message.replyTo = replyTargets.get(message.reply_to_id) || null;
   renderPowerRoomPin(pinnedMessage, pin);
   const thread = document.querySelector("#powerRoomThread");
@@ -1327,7 +1692,8 @@ function renderPowerRoomPin(message, pin) {
   label.className = "power-room-pin-label";
   label.textContent = "◆ PINNED FOR THE OWNER TEAM";
   const text = document.createElement("p");
-  text.textContent = message.body;
+  text.textContent = message.body || (message.media_type === "image" ? "Photo attachment" : "Video attachment");
+  const media = createChatMediaElement(message);
   const detail = document.createElement("small");
   const author = message.profiles?.display_name || "Owner team";
   detail.textContent = `Pinned by ${pin.pinned_by === currentProfile?.id ? "you" : author} · ${new Intl.DateTimeFormat("en", {
@@ -1336,7 +1702,9 @@ function renderPowerRoomPin(message, pin) {
     hour: "2-digit",
     minute: "2-digit"
   }).format(new Date(pin.pinned_at))}`;
-  container.replaceChildren(label, text, detail);
+  container.replaceChildren(label, text);
+  if (media) container.append(media);
+  container.append(detail);
   container.hidden = false;
 }
 
@@ -1456,6 +1824,7 @@ document.querySelector("#powerRoomDialog").addEventListener("close", () => {
   window.clearTimeout(powerRoomExpiryTimer);
   powerRoomExpiryTimer = undefined;
   powerRoomExpiresAt = 0;
+  calls.refreshControls();
   void removePowerRoomChannel();
 });
 
@@ -1512,9 +1881,10 @@ async function openPowerRoom(expiresAt) {
   if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
     throw new Error("Power Room access expired. Enter the code again.");
   }
+  powerRoomExpiresAt = expiresAtMs;
+  calls.refreshControls();
   try {
     await loadPowerRoomMessages();
-    powerRoomExpiresAt = expiresAtMs;
     openDialog(document.querySelector("#powerRoomDialog"));
     powerRoomExpiryTimer = window.setTimeout(() => {
       if (!document.querySelector("#powerRoomDialog").open) return;
@@ -1526,6 +1896,8 @@ async function openPowerRoom(expiresAt) {
     await refreshPowerRoomUnreadCount();
     window.setTimeout(() => document.querySelector("#powerRoomInput").focus(), 30);
   } catch (error) {
+    powerRoomExpiresAt = 0;
+    calls.refreshControls();
     if (document.querySelector("#powerRoomDialog").open) {
       document.querySelector("#powerRoomDialog").close();
     }
@@ -1534,29 +1906,57 @@ async function openPowerRoom(expiresAt) {
   }
 }
 
+bindChatMediaPicker("#groupMediaInput", "#groupMediaButton", "#groupMediaPreview", "#groupMediaStatus");
+bindChatMediaPicker("#powerMediaInput", "#powerMediaButton", "#powerMediaPreview", "#powerMediaStatus");
+
 document.querySelector("#powerRoomForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = document.querySelector("#powerRoomInput");
   const text = input.value.trim();
-  if (!text || !currentProfile || !["owner", "sub_owner"].includes(currentProfile.role)) return;
-  const send = event.currentTarget.querySelector("button");
+  const mediaInput = document.querySelector("#powerMediaInput");
+  const status = document.querySelector("#powerMediaStatus");
+  const file = selectedChatMediaFiles.get(mediaInput) || mediaInput.files?.[0] || null;
+  if (!text && !file) {
+    if (mediaInput.value || !document.querySelector("#powerMediaPreview").hidden) {
+      status.textContent = "Selected attachment is unavailable. Remove it and choose it again.";
+      status.hidden = false;
+      showToast(status.textContent);
+    }
+    return;
+  }
+  if (!currentProfile || !["owner", "sub_owner"].includes(currentProfile.role)) return;
+  const send = event.currentTarget.querySelector("button[type=submit]");
+  const attach = document.querySelector("#powerMediaButton");
   send.disabled = true;
+  attach.disabled = true;
+  if (file) {
+    status.textContent = "Uploading attachment…";
+    status.hidden = false;
+  }
   try {
-    const { error } = await supabase.from("power_room_messages").insert({
+    if (powerRoomExpiresAt <= Date.now()) throw new Error("Power Room access expired. Enter the code again.");
+    await insertChatMessageWithMedia("power_room_messages", {
       sender_id: currentProfile.id,
       body: text,
       reply_to_id: pendingPowerRoomReply?.id ?? null
-    });
-    if (error) throw error;
+    }, "power", null, file);
     input.value = "";
+    clearChatMediaSelection(mediaInput, document.querySelector("#powerMediaPreview"), status);
     setReplyDraft("power", null);
     await loadPowerRoomMessages();
     await markPowerRoomRead();
+    if (file) {
+      status.textContent = "Attachment sent.";
+      status.hidden = false;
+    }
   } catch (error) {
     console.error("Could not send a Power Room message.", error);
-    showToast(friendlyError(error, "Power Room message could not be sent."));
+    status.textContent = friendlyError(error, "Power Room message could not be sent.");
+    status.hidden = false;
+    showToast(status.textContent);
   } finally {
     send.disabled = false;
+    attach.disabled = false;
   }
 });
 
@@ -1567,26 +1967,51 @@ document.querySelector("#chatForm").addEventListener("submit", async (event) => 
   event.preventDefault();
   const input = document.querySelector("#chatInput");
   const text = input.value.trim();
-  if (!text || !currentProfile) return;
-  const send = event.currentTarget.querySelector("button");
+  const mediaInput = document.querySelector("#groupMediaInput");
+  const status = document.querySelector("#groupMediaStatus");
+  const file = selectedChatMediaFiles.get(mediaInput) || mediaInput.files?.[0] || null;
+  if (!text && !file) {
+    if (mediaInput.value || !document.querySelector("#groupMediaPreview").hidden) {
+      status.textContent = "Selected attachment is unavailable. Remove it and choose it again.";
+      status.hidden = false;
+      showToast(status.textContent);
+    }
+    return;
+  }
+  if (!currentProfile) return;
+  const send = event.currentTarget.querySelector("button[type=submit]");
+  const attach = document.querySelector("#groupMediaButton");
   send.disabled = true;
+  attach.disabled = true;
+  if (file) {
+    status.textContent = "Uploading attachment…";
+    status.hidden = false;
+  }
   try {
     if (!activeRoom || roomUnlockedUntil <= Date.now()) throw new Error("Room access expired. Choose a room and enter its code again.");
-    const { error } = await supabase.from("messages").insert({
+    const roomId = activeRoom.id;
+    await insertChatMessageWithMedia("messages", {
       sender_id: currentProfile.id,
-      room_id: activeRoom.id,
+      room_id: roomId,
       body: text,
       reply_to_id: pendingGroupReply?.id ?? null
-    });
-    if (error) throw error;
+    }, "room", roomId, file);
     input.value = "";
+    clearChatMediaSelection(mediaInput, document.querySelector("#groupMediaPreview"), status);
     setReplyDraft("group", null);
     await loadMessages();
+    if (file) {
+      status.textContent = "Attachment sent.";
+      status.hidden = false;
+    }
   } catch (error) {
     console.error("Could not send NEXUS-09 message.", error);
-    showToast(friendlyError(error, "Message could not be sent. Check that room access is still active."));
+    status.textContent = friendlyError(error, "Message could not be sent. Check that room access is still active.");
+    status.hidden = false;
+    showToast(status.textContent);
   } finally {
     send.disabled = false;
+    attach.disabled = false;
   }
 });
 
@@ -1649,7 +2074,7 @@ document.querySelector("#copyInviteButton").addEventListener("click", async () =
 for (const dialog of document.querySelectorAll(".app-dialog")) {
   dialog.querySelector("[data-close]")?.addEventListener("click", () => dialog.close());
   dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) dialog.close();
+    if (event.target === dialog && dialog.id !== "callDialog") dialog.close();
   });
 }
 
@@ -1663,10 +2088,14 @@ async function signOutMember() {
   pendingDestination = null;
   window.clearTimeout(roomExpiryTimer);
   await removeRealtimeChannels();
+  await calls.dispose();
   await communityFeatures?.dispose();
   const { error } = await supabase.auth.signOut();
   if (error) {
     console.error("Could not sign out of NEXUS-09.", error);
+    await calls.initialize().catch((callError) => {
+      console.error("Could not restore NEXUS-09 call alerts after sign-out failed.", callError);
+    });
     showToast("Sign-out failed. Try again.");
     return;
   }
@@ -1695,6 +2124,9 @@ async function start() {
       setReplyDraft("power", null);
       pendingDestination = null;
       window.clearTimeout(roomExpiryTimer);
+      void calls.dispose().catch((callError) => {
+        console.error("Could not close NEXUS-09 calls after sign-out.", callError);
+      });
       void removeRealtimeChannels();
       void communityFeatures?.dispose();
       appShell.hidden = true;

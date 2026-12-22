@@ -16,7 +16,7 @@ export function createReplyPreview(message, onCancel) {
   const author = document.createElement("strong");
   author.textContent = `Replying to ${message.profiles?.display_name || "member"}`;
   const body = document.createElement("span");
-  body.textContent = message.body;
+  body.textContent = message.body || mediaSummary(message.media_type);
   copy.append(author, body);
   const cancel = document.createElement("button");
   cancel.className = "reply-cancel-button";
@@ -36,19 +36,26 @@ export function createReplyQuote(message, onClick) {
   const author = document.createElement("strong");
   author.textContent = message.profiles?.display_name || "NEXUS member";
   const body = document.createElement("span");
-  body.textContent = message.body || "Original message unavailable";
+  body.textContent = message.body || mediaSummary(message.media_type);
   quote.append(author, body);
   quote.addEventListener("click", onClick);
   return quote;
 }
 
-export async function loadReplyTargets(supabase, table, senderRelation, messages) {
+export async function loadReplyTargets(supabase, table, senderRelation, messages, includeMedia = false) {
   const ids = [...new Set(messages.map((message) => message.reply_to_id).filter(Boolean))];
   if (!ids.length) return new Map();
+  const mediaField = includeMedia ? ",media_type" : "";
   const { data, error } = await supabase
     .from(table)
-    .select(`id,body,sender_id,profiles!${senderRelation}(display_name)`)
+    .select(`id,body${mediaField},sender_id,profiles!${senderRelation}(display_name)`)
     .in("id", ids);
   if (error) throw error;
   return new Map((data || []).map((message) => [message.id, message]));
+}
+
+function mediaSummary(mediaType) {
+  if (mediaType === "image") return "Photo attachment";
+  if (mediaType === "video") return "Video attachment";
+  return "Original message unavailable";
 }

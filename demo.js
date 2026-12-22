@@ -25,6 +25,8 @@ const members = [
   { id: "001", name: "Samir", role: "Lab director", tier: "ALPHA", bio: "Believes the best discovery is the one the whole team gets to make together.", initials: "S", color: "amber", online: true }
 ];
 
+document.body.classList.add("demo-mode");
+
 const sampleMessages = [
   { memberId: "021", text: "The corridor lights blinked in sequence again. Three short, one long.", time: "09:14" },
   { memberId: "014", text: "That matches the signal from last Thursday. I added it to the board.", time: "09:16" },
@@ -41,6 +43,7 @@ let roomUnlocked = false;
 let pendingDestination = null;
 document.querySelector(".announcements-panel").hidden = true;
 document.querySelector("#dmNav").hidden = true;
+document.querySelector("#callsNav").hidden = true;
 document.querySelector("#moderationNav").hidden = true;
 document.querySelector("#memberDmButton").hidden = true;
 

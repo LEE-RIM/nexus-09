@@ -113,7 +113,7 @@ export function addReportButton(container, { kind, messageId, body, openReport }
 }
 
 export function addDeleteMessageButton(container, {
-  supabase, table, messageId, own, canModerate, refresh, showToast
+  supabase, table, messageId, mediaPath, own, canModerate, refresh, showToast
 }) {
   if (!own && !canModerate) return;
   const actions = document.createElement("div");
@@ -127,11 +127,23 @@ export function addDeleteMessageButton(container, {
     if (!window.confirm("Delete this message for everyone? This cannot be undone.")) return;
     button.disabled = true;
     try {
+      let mediaCleanupFailed = false;
+      if (mediaPath) {
+        const { error: mediaError } = await supabase.storage
+          .from("nexus09-chat-media")
+          .remove([mediaPath]);
+        if (mediaError) {
+          mediaCleanupFailed = true;
+          console.error("Could not remove a deleted NEXUS-09 message attachment.", mediaError);
+        }
+      }
       const { data, error } = await supabase.from(table).delete().eq("id", messageId).select("id").maybeSingle();
       if (error) throw error;
       if (!data) throw new Error("The message was not deleted. It may already be gone or you may not have permission.");
       await refresh();
-      showToast("Message deleted for everyone.");
+      showToast(mediaCleanupFailed
+        ? "Message deleted, but its stored attachment could not be removed."
+        : "Message deleted for everyone.");
     } catch (error) {
       console.error("Could not delete a NEXUS-09 message.", error);
       showToast(error.message || "Message could not be deleted. Check your access and try again.");
@@ -153,10 +165,13 @@ function isOneGrapheme(value) {
 }
 
 export function initCommunityFeatures({
-  supabase, getCurrentProfile, getMembers, showToast, openDialog, refreshMembers, updateCurrentProfile
+  supabase, getCurrentProfile, getMembers, showToast, openDialog, refreshMembers, updateCurrentProfile,
+  canCallMembers, callMember, bindChatMediaPicker, getChatMediaFile, clearChatMediaSelection,
+  insertChatMessageWithMedia, addSignedMediaUrls, createChatMediaElement
 }) {
   let initializedFor;
   let activeDirectConversation;
+  let activeDirectMember;
   let initializedRole;
   let directChannel;
   let directInboxChannel;
@@ -190,6 +205,19 @@ export function initCommunityFeatures({
       if (memberId) void startDirectMessage(memberId);
     });
     document.querySelector("#dmForm").addEventListener("submit", sendDirectMessage);
+    bindChatMediaPicker("#dmMediaInput", "#dmMediaButton", "#dmMediaPreview", "#dmMediaStatus");
+    document.querySelector("#dmBackButton").addEventListener("click", () => {
+      document.querySelector("#directMessagesDialog").close();
+    });
+    document.querySelector("#dmConversationBackButton").addEventListener("click", () => {
+      document.querySelector("#dmLayout").classList.remove("has-active-conversation");
+    });
+    document.querySelector("#dmVoiceCallButton").addEventListener("click", () => {
+      if (activeDirectMember) void callMember(activeDirectMember, "audio");
+    });
+    document.querySelector("#dmVideoCallButton").addEventListener("click", () => {
+      if (activeDirectMember) void callMember(activeDirectMember, "video");
+    });
     document.querySelector("#reportForm").addEventListener("submit", submitReport);
     document.querySelector("#subOwnerForm").addEventListener("submit", appointSubOwner);
     document.querySelector("#powerRoomSecretForm").addEventListener("submit", savePowerRoomSecret);
@@ -262,6 +290,8 @@ export function initCommunityFeatures({
   async function openOwnership() {
     if (getCurrentProfile()?.role !== "owner") return;
     populateOwnershipSelects();
+    document.querySelector("#ownerMemberError").textContent = "";
+    await loadOwnerManagedMembers();
     document.querySelector("#subOwnerError").textContent = "";
     document.querySelector("#powerRoomSecretError").textContent = "";
     document.querySelector("#transferSecretError").textContent = "";
@@ -274,6 +304,62 @@ export function initCommunityFeatures({
       document.querySelector("#powerRoomSecretStatus").textContent =
         error.message || "Power Room code status could not be loaded.";
     }
+  }
+
+  async function loadOwnerManagedMembers() {
+    const list = document.querySelector("#ownerMemberList");
+    const ownerId = getCurrentProfile()?.id;
+    const members = getMembers().filter((member) => member.id !== ownerId && member.role !== "owner");
+    if (!members.length) {
+      list.replaceChildren(featureMessage("No other member accounts are available."));
+      return;
+    }
+
+    list.replaceChildren(...members.map((member) => {
+      const row = document.createElement("div");
+      row.className = "managed-member-row";
+      const details = document.createElement("span");
+      details.textContent = `${member.display_name} · @${member.handle} · ${member.role.replace("_", " ")}`;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "feature-action-button destructive-action";
+      remove.textContent = "REMOVE";
+      remove.addEventListener("click", async () => {
+        if (!window.confirm(
+          `Permanently remove @${member.handle}? Their account, messages, direct conversations, call history, and uploaded chat media will be deleted. They will need a new invite to join again.`
+        )) return;
+        remove.disabled = true;
+        document.querySelector("#ownerMemberError").textContent = "";
+        try {
+          const { data, error } = await supabase.functions.invoke("manage-members", {
+            body: { action: "delete", memberId: member.id }
+          });
+          if (error || data?.error) {
+            let message = data?.error;
+            if (!message && error?.context instanceof Response) {
+              try {
+                const response = await error.context.clone().json();
+                if (typeof response?.error === "string") message = response.error;
+              } catch (parseError) {
+                console.error("Could not read the member-management response.", parseError);
+              }
+            }
+            throw new Error(message || error?.message || "The member could not be removed.");
+          }
+          await refreshMembers();
+          populateOwnershipSelects();
+          await loadOwnerManagedMembers();
+          showToast(`@${member.handle} was permanently removed. Create a new invite if they should rejoin.`);
+        } catch (error) {
+          console.error("Could not permanently remove a NEXUS-09 member.", error);
+          document.querySelector("#ownerMemberError").textContent =
+            error.message || "The member could not be removed. Try again.";
+          remove.disabled = false;
+        }
+      });
+      row.append(details, remove);
+      return row;
+    }));
   }
 
   async function callOwnershipFunction(payload) {
@@ -590,7 +676,11 @@ export function initCommunityFeatures({
       const button = document.createElement("button");
       button.type = "button";
       button.className = `dm-conversation-button${conversation.id === activeDirectConversation ? " active" : ""}`;
-      button.textContent = other?.display_name || "NEXUS member";
+      const name = document.createElement("strong");
+      name.textContent = other?.display_name || "NEXUS member";
+      const handle = document.createElement("small");
+      handle.textContent = other?.handle ? `@${other.handle}` : "MEMBER";
+      button.append(name, handle);
       button.addEventListener("click", () => void selectConversation(conversation.id, other));
       return button;
     }));
@@ -616,11 +706,19 @@ export function initCommunityFeatures({
   async function selectConversation(conversationId, other) {
     if (activeDirectConversation !== conversationId) setDirectReply(null);
     activeDirectConversation = conversationId;
-    document.querySelector("#dmConversationTitle").textContent = other?.display_name
-      ? `Private conversation with ${other.display_name}`
-      : "Private conversation";
+    activeDirectMember = other;
+    document.querySelector("#dmLayout").classList.add("has-active-conversation");
+    const title = document.querySelector("#dmConversationTitle");
+    const name = document.createElement("strong");
+    name.textContent = other?.display_name || "NEXUS-09 member";
+    const handle = document.createElement("small");
+    handle.textContent = other?.handle ? `@${other.handle}` : "PRIVATE MEMBER";
+    title.replaceChildren(name, handle);
+    document.querySelector("#dmCallActions").hidden = !canCallMembers || !other?.id;
     document.querySelector("#dmInput").disabled = false;
-    document.querySelector("#dmForm button").disabled = false;
+    document.querySelector("#dmMediaInput").disabled = false;
+    document.querySelector("#dmMediaButton").disabled = false;
+    for (const button of document.querySelectorAll("#dmForm button")) button.disabled = false;
     await closeDirectChannel();
     await loadDirectMessages();
     directChannel = supabase
@@ -655,7 +753,7 @@ export function initCommunityFeatures({
     if (!activeDirectConversation || !profile) return;
     const { data, error } = await supabase
       .from("direct_messages")
-      .select("id,conversation_id,sender_id,body,created_at,reply_to_id,profiles!direct_messages_sender_id_fkey(display_name,handle,role)")
+      .select("id,conversation_id,sender_id,body,media_path,media_type,created_at,reply_to_id,profiles!direct_messages_sender_id_fkey(display_name,handle,role)")
       .eq("conversation_id", activeDirectConversation)
       .order("id", { ascending: false })
       .limit(100);
@@ -665,6 +763,12 @@ export function initCommunityFeatures({
       return;
     }
     const messages = (data || []).reverse();
+    try {
+      await addSignedMediaUrls(messages, "direct");
+    } catch (mediaError) {
+      console.error("Could not load NEXUS-09 direct-message attachments.", mediaError);
+      showToast("Private messages loaded, but some attachments could not be opened.");
+    }
     const replyTargets = await loadReplyTargets(supabase, "direct_messages", "direct_messages_sender_id_fkey", messages);
     for (const message of messages) message.replyTo = replyTargets.get(message.reply_to_id) || null;
     const ids = messages.map((message) => message.id);
@@ -687,13 +791,18 @@ export function initCommunityFeatures({
     }
     dmThread.replaceChildren(...messages.map((message) => {
       const item = createMessageElement(message, profile);
+      const media = createChatMediaElement(message);
+      if (media) item.querySelector(".chat-message-copy").append(media);
       const messageReactions = reactions.filter((reaction) => reaction.direct_message_id === message.id);
       addReactionControls(item.querySelector(".chat-message-copy"), {
         supabase, messageId: message.id, kind: "direct", reactions: messageReactions,
         userId: profile.id, refresh: loadDirectMessages, showToast
       });
       addReportButton(item.querySelector(".chat-message-heading"), {
-        kind: "direct", messageId: message.id, body: message.body, openReport
+        kind: "direct",
+        messageId: message.id,
+        body: message.body || (message.media_type === "image" ? "Photo attachment" : "Video attachment"),
+        openReport
       });
       addDeleteMessageButton(item.querySelector(".chat-message-copy"), {
         supabase,
@@ -712,28 +821,34 @@ export function initCommunityFeatures({
 
   async function sendDirectMessage(event) {
     event.preventDefault();
+    const form = event.currentTarget;
     const profile = getCurrentProfile();
     const input = document.querySelector("#dmInput");
     const body = input.value.trim();
-    if (!profile || !activeDirectConversation || !body) return;
-    const button = event.currentTarget.querySelector("button[type=submit]");
-    button.disabled = true;
+    const mediaInput = document.querySelector("#dmMediaInput");
+    const file = getChatMediaFile(mediaInput);
+    if (!profile || !activeDirectConversation || (!body && !file)) return;
+    for (const formButton of form.querySelectorAll("button")) formButton.disabled = true;
     try {
-      const { error } = await supabase.from("direct_messages").insert({
+      await insertChatMessageWithMedia("direct_messages", {
         conversation_id: activeDirectConversation,
         sender_id: profile.id,
         body,
         reply_to_id: pendingDirectReply?.id ?? null
-      });
-      if (error) throw error;
+      }, "direct", activeDirectConversation, file);
       input.value = "";
       setDirectReply(null);
+      clearChatMediaSelection(
+        mediaInput,
+        document.querySelector("#dmMediaPreview"),
+        document.querySelector("#dmMediaStatus")
+      );
       await loadDirectMessages();
     } catch (error) {
       console.error("Could not send a NEXUS-09 private message.", error);
-      showToast("Private message could not be sent. You may be temporarily muted.");
+      showToast(error.message || "Private message could not be sent. You may be temporarily muted.");
     } finally {
-      button.disabled = false;
+      for (const formButton of form.querySelectorAll("button")) formButton.disabled = false;
     }
 
   }
@@ -891,6 +1006,21 @@ export function initCommunityFeatures({
     if (!window.confirm("Delete this message for its participants? The report keeps a private copy for review.")) return;
     const table = report.report_kind === "group" ? "messages" : "direct_messages";
     const id = report.report_kind === "group" ? report.group_message_id : report.direct_message_id;
+    if (report.report_kind === "group") {
+      const { data: message, error: mediaLookupError } = await supabase
+        .from("messages")
+        .select("media_path")
+        .eq("id", id)
+        .maybeSingle();
+      if (mediaLookupError) {
+        console.error("Could not check for a reported NEXUS-09 message attachment.", mediaLookupError);
+      } else if (message?.media_path) {
+        const { error: mediaError } = await supabase.storage
+          .from("nexus09-chat-media")
+          .remove([message.media_path]);
+        if (mediaError) console.error("Could not remove a reported NEXUS-09 message attachment.", mediaError);
+      }
+    }
     const { data, error } = await supabase.from(table).delete().eq("id", id).select("id").maybeSingle();
     if (error || !data) {
       console.error("Could not remove a reported NEXUS-09 message.", error);
@@ -922,6 +1052,7 @@ export function initCommunityFeatures({
     initializedFor = null;
     initializedRole = null;
     activeDirectConversation = null;
+    activeDirectMember = null;
     setDirectReply(null);
     const channels = [directChannel, directInboxChannel, announcementsChannel, reportsChannel].filter(Boolean);
     directChannel = null;
@@ -932,7 +1063,16 @@ export function initCommunityFeatures({
     document.querySelector("#moderationNav").hidden = true;
     document.querySelector("#ownershipNav").hidden = true;
     document.querySelector("#dmInput").disabled = true;
-    document.querySelector("#dmForm button").disabled = true;
+    document.querySelector("#dmMediaInput").disabled = true;
+    document.querySelector("#dmMediaButton").disabled = true;
+    for (const button of document.querySelectorAll("#dmForm button")) button.disabled = true;
+    document.querySelector("#dmCallActions").hidden = true;
+    document.querySelector("#dmLayout").classList.remove("has-active-conversation");
+    clearChatMediaSelection(
+      document.querySelector("#dmMediaInput"),
+      document.querySelector("#dmMediaPreview"),
+      document.querySelector("#dmMediaStatus")
+    );
     for (const channel of channels) {
       const status = await supabase.removeChannel(channel);
       if (status !== "ok") console.error("Could not close a NEXUS-09 community channel.", status);
@@ -992,7 +1132,7 @@ function createMessageElement(message, currentProfile) {
   time.dateTime = date.toISOString();
   time.textContent = new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit" }).format(date);
   const body = document.createElement("p");
-  body.textContent = message.body;
+  body.textContent = message.body || (message.media_type === "image" ? "Photo" : message.media_type === "video" ? "Video" : "");
   heading.append(time);
   copy.append(heading);
   if (message.replyTo) {

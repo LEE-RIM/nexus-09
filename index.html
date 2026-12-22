@@ -7,7 +7,7 @@
     <meta name="description" content="NEXUS-09: a private member community with a secret lab, member IDs, and a shared inner-room chat.">
     <title>NEXUS-09 — Restricted Access</title>
     <link rel="manifest" href="./manifest.webmanifest">
-    <link rel="icon" href="./icons/nexus-09.svg" type="image/svg+xml">
+    <link rel="icon" href="./icons/nexus-09-512.png" type="image/png">
     <link rel="apple-touch-icon" href="./icons/nexus-09-192.png">
     <link rel="stylesheet" href="./styles.css">
   </head>
@@ -81,6 +81,7 @@
         <button class="rail-button" id="membersNav" type="button" aria-label="Members" title="Members">♙<i>24</i></button>
         <button class="rail-button" id="chatNav" type="button" aria-label="Group chat" title="Group chat">▤<b></b></button>
         <button class="rail-button" id="dmNav" type="button" aria-label="Direct messages" title="Direct messages">✉</button>
+        <button class="rail-button" id="callsNav" type="button" aria-label="Calls" title="Voice and video calls">☎</button>
         <button class="rail-button" id="moderationNav" type="button" aria-label="Moderation reports" title="Moderation reports" hidden>⚑</button>
         <button class="rail-button" id="ownershipNav" type="button" aria-label="Ownership settings" title="Ownership settings" hidden>♙</button>
         <span class="rail-spacer"></span>
@@ -99,6 +100,7 @@
           <div class="head-actions">
             <span class="online-count"><i></i><strong id="onlineCount">08</strong> ONLINE</span>
             <button class="outline-button install-app-button" id="installAppButton" type="button" hidden>＋ INSTALL APP</button>
+            <button class="outline-button" id="enableCallAlertsButton" type="button" hidden>ENABLE CALL ALERTS</button>
             <button class="outline-button" id="inviteButton" type="button"><span>＋</span> Invite member</button>
           </div>
         </div>
@@ -251,12 +253,15 @@
         <span class="dialog-mark">＋</span>
         <p class="overline">OWNER TOOLS <span class="slash">/</span> ROOM MANAGEMENT</p>
         <h2>Create a room.</h2>
-        <p class="dialog-copy">Only the Main Owner and Sub-owner can create rooms. Keep each room code private and share it only with the intended members.</p>
+        <p class="dialog-copy">The Main Owner and Sub-owner can create, archive, or reactivate private rooms. Only the Main Owner can permanently delete a room and its saved messages.</p>
         <form class="dialog-form" id="createRoomForm">
           <label for="newRoomName">ROOM NAME</label>
           <input id="newRoomName" class="dark-input" type="text" maxlength="48" autocomplete="off" placeholder="e.g. Project Studio" required>
-          <label for="newRoomCode">ROOM ACCESS CODE</label>
-          <input id="newRoomCode" class="dark-input" type="password" minlength="12" maxlength="128" autocomplete="new-password" placeholder="Use a unique code (12+ characters)" required>
+          <label class="feature-checkbox"><input id="requireRoomCode" type="checkbox" checked> REQUIRE A ROOM ACCESS CODE</label>
+          <div class="room-code-field">
+            <label for="newRoomCode">ROOM ACCESS CODE</label>
+            <input id="newRoomCode" class="dark-input" type="password" minlength="12" maxlength="128" autocomplete="new-password" placeholder="Use a unique code (12+ characters)" required>
+          </div>
           <p class="dialog-error" id="manageRoomsError" role="status"></p>
           <button class="primary-button" type="submit">CREATE PRIVATE ROOM <span>＋</span></button>
         </form>
@@ -279,14 +284,28 @@
     <dialog class="app-dialog wide-dialog chat-fullscreen" id="chatDialog">
       <div class="dialog-shell content-shell chat-fullscreen-shell">
         <button class="dialog-close" data-close type="button" aria-label="Close dialog">×</button>
+        <button class="chat-back-button" id="chatBackButton" type="button">← ROOMS</button>
         <p class="overline"><span class="tiny-dot"></span> ENCRYPTED CHANNEL <span class="slash">/</span> <span id="activeRoomName">#INNER-CIRCLE</span></p>
-        <h2>Group channel <button class="secondary-button room-switch-button" id="switchRoomButton" type="button" hidden>SWITCH ROOM</button><span class="channel-live"><i></i> DEMO</span></h2>
+        <h2 class="chat-title-stack"><span>Group channel</span><strong id="chatRoomHeading">Room name</strong><span class="chat-title-actions"><button class="secondary-button room-switch-button" id="switchRoomButton" type="button" hidden>SWITCH ROOM</button><span class="channel-live"><i></i> LIVE</span></span></h2>
+        <div class="room-call-controls" id="roomCallControls" hidden>
+          <span>ONE-TO-ONE CALL</span>
+          <button class="secondary-button" id="roomVoiceCallButton" type="button">VOICE CALL</button>
+          <button class="secondary-button" id="roomVideoCallButton" type="button">VIDEO CALL</button>
+        </div>
         <div class="chat-layout">
           <div class="chat-thread" id="chatThread" tabindex="0" aria-live="polite"></div>
           <aside class="chat-aside"><strong>CHANNEL INFO</strong><span>24 members</span><span>Messages in this preview are saved only in this browser.</span><div class="chat-aside-line"></div><span class="chat-aside-status"><i></i> PRIVATE DEMO</span></aside>
         </div>
         <div class="reply-compose-slot" id="groupReplyPreview" hidden></div>
-        <form class="chat-compose" id="chatForm"><label class="visually-hidden" for="chatInput">Write a message</label><input id="chatInput" maxlength="500" autocomplete="off" placeholder="Send a message to the group…"><button type="submit" aria-label="Send message">↑</button></form>
+        <form class="chat-compose" id="chatForm">
+          <label class="visually-hidden" for="chatInput">Write a message or caption</label>
+          <input id="chatInput" maxlength="500" autocomplete="off" placeholder="Send a message or caption…">
+          <input class="visually-hidden" id="groupMediaInput" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/3gpp">
+          <button class="chat-attach-button" id="groupMediaButton" type="button" aria-label="Attach a photo or video">＋</button>
+          <button type="submit" aria-label="Send message">↑</button>
+        </form>
+        <div class="chat-media-preview" id="groupMediaPreview" aria-live="polite" hidden></div>
+        <p class="chat-media-status" id="groupMediaStatus" role="status" aria-live="polite" hidden></p>
         <p class="chat-demo-note">DEMO ONLY — other visitors will not see these messages.</p>
       </div>
     </dialog>
@@ -294,18 +313,75 @@
     <dialog class="app-dialog wide-dialog power-room-dialog chat-fullscreen" id="powerRoomDialog">
       <div class="dialog-shell content-shell chat-fullscreen-shell">
         <button class="dialog-close" data-close type="button" aria-label="Close dialog">×</button>
+        <button class="chat-back-button" id="powerRoomBackButton" type="button">← OWNER SPACE</button>
         <p class="overline"><span class="power-room-dot"></span> OWNER TEAM ONLY <span class="slash">/</span> PERMANENT CHANNEL</p>
         <h2>Power Room <span class="channel-live"><i></i> PRIVATE</span></h2>
+        <div class="room-call-controls power-call-controls">
+          <span>OWNER-TEAM ONE-TO-ONE CALL</span>
+          <button class="secondary-button" id="powerVoiceCallButton" type="button">VOICE CALL</button>
+          <button class="secondary-button" id="powerVideoCallButton" type="button">VIDEO CALL</button>
+        </div>
         <p class="dialog-copy power-room-copy">A private chat for the Main Owner and Sub-owner. Enter the shared Power Room code to unlock it for 30 minutes.</p>
         <aside class="power-room-pin" id="powerRoomPin" aria-live="polite" hidden></aside>
         <div class="power-room-thread" id="powerRoomThread" tabindex="0" aria-live="polite"><p class="feature-empty">Loading private messages…</p></div>
         <div class="reply-compose-slot" id="powerRoomReplyPreview" hidden></div>
         <form class="chat-compose power-room-compose" id="powerRoomForm">
           <label class="visually-hidden" for="powerRoomInput">Write a private Power Room message</label>
-          <input id="powerRoomInput" maxlength="500" autocomplete="off" placeholder="Message the owner team…" required>
+          <input id="powerRoomInput" maxlength="500" autocomplete="off" placeholder="Message or caption…">
+          <input class="visually-hidden" id="powerMediaInput" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/3gpp">
+          <button class="chat-attach-button" id="powerMediaButton" type="button" aria-label="Attach a photo or video">＋</button>
           <button type="submit" aria-label="Send Power Room message">↑</button>
         </form>
+        <div class="chat-media-preview power-media-preview" id="powerMediaPreview" aria-live="polite" hidden></div>
+        <p class="chat-media-status" id="powerMediaStatus" role="status" aria-live="polite" hidden></p>
         <p class="chat-demo-note">POWER ROOM HISTORY DOES NOT EXPIRE WITH STANDARD ROOM ACCESS.</p>
+      </div>
+    </dialog>
+
+    <dialog class="app-dialog" id="callTargetDialog">
+      <div class="dialog-shell">
+        <button class="dialog-close" data-close type="button" aria-label="Close dialog">×</button>
+        <p class="overline">PRIVATE LINE <span class="slash">/</span> ONE-TO-ONE</p>
+        <h2 id="callTargetTitle">Choose a member.</h2>
+        <p class="dialog-copy" id="callTargetCopy">Only members with active access to this room can be called.</p>
+        <div class="call-target-list" id="callTargetList" aria-live="polite"></div>
+      </div>
+    </dialog>
+
+    <dialog class="app-dialog" id="callOptionsDialog">
+      <div class="dialog-shell">
+        <button class="dialog-close" data-close type="button" aria-label="Close dialog">×</button>
+        <p class="overline">PRIVATE LINE <span class="slash">/</span> ONE-TO-ONE</p>
+        <h2>Start a call.</h2>
+        <p class="dialog-copy">Choose voice or video, then select a member to call. Group calls are not available yet.</p>
+        <div class="call-option-actions">
+          <button class="secondary-button" id="startVoiceCallButton" type="button"><span aria-hidden="true">☎</span> VOICE CALL</button>
+          <button class="secondary-button" id="startVideoCallButton" type="button"><span aria-hidden="true">▣</span> VIDEO CALL</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="app-dialog call-dialog" id="callDialog">
+      <div class="dialog-shell call-shell">
+        <button class="dialog-close" id="callMinimizeButton" type="button" aria-label="Minimize call and keep it active">×</button>
+        <p class="overline" id="callModeLabel">NEXUS-09 <span class="slash">/</span> PRIVATE CALL</p>
+        <div class="call-avatar" id="callAvatar" aria-hidden="true">N</div>
+        <h2 id="callPeerName">NEXUS-09 member</h2>
+        <p class="call-status" id="callStatus" aria-live="polite">Connecting…</p>
+        <video class="call-remote-video" id="callRemoteVideo" autoplay playsinline hidden></video>
+        <video class="call-local-video" id="callLocalVideo" autoplay muted playsinline hidden></video>
+        <audio id="callRemoteAudio" autoplay></audio>
+        <div class="call-actions">
+          <button class="call-action-button call-accept" id="callAcceptButton" type="button" hidden>ANSWER</button>
+          <button class="call-action-button call-decline" id="callDeclineButton" type="button" hidden>DECLINE</button>
+          <button class="call-action-button" id="callCancelButton" type="button" hidden>CANCEL</button>
+          <button class="call-action-button" id="callMuteButton" type="button" hidden>MUTE MIC</button>
+          <button class="call-action-button" id="callCameraButton" type="button" hidden>CAMERA OFF</button>
+          <button class="call-action-button" id="callFlipCameraButton" type="button" hidden>SWITCH CAMERA</button>
+          <button class="call-action-button" id="callSpeakerButton" type="button" hidden>SPEAKER ON</button>
+          <button class="call-action-button call-end" id="callEndButton" type="button" hidden>END CALL</button>
+        </div>
+        <p class="call-cost-note">DIRECT PEER-TO-PEER CALL · CONNECTION MAY VARY BY NETWORK</p>
       </div>
     </dialog>
 
@@ -345,6 +421,10 @@
         <p class="member-bio" id="memberBio"></p>
         <div class="member-meta"><span>ACCESS TIER <strong id="memberTier"></strong></span><span>STATUS <strong class="member-active"><i></i> ACTIVE</strong></span></div>
         <button class="secondary-button member-pass-button" id="memberPassButton" type="button" hidden>SHOW FULL MEMBER PASS ▦</button>
+        <div class="member-call-actions" id="memberCallActions" hidden>
+          <button class="secondary-button" id="memberVoiceCallButton" type="button">VOICE CALL</button>
+          <button class="secondary-button" id="memberVideoCallButton" type="button">VIDEO CALL</button>
+        </div>
         <button class="primary-button member-message-button" id="memberDmButton" type="button">SEND PRIVATE MESSAGE →</button>
       </div>
     </dialog>
@@ -382,15 +462,29 @@
     <dialog class="app-dialog wide-dialog chat-fullscreen" id="directMessagesDialog">
       <div class="dialog-shell content-shell chat-fullscreen-shell">
         <button class="dialog-close" data-close type="button" aria-label="Close dialog">×</button>
+        <button class="chat-back-button" id="dmBackButton" type="button">← CONVERSATIONS</button>
         <p class="overline"><span class="tiny-dot"></span> MEMBER-TO-MEMBER <span class="slash">/</span> PRIVATE CHANNELS</p>
         <h2>Direct messages <span class="channel-live"><i></i> PRIVATE</span></h2>
-        <div class="dm-layout">
+        <div class="dm-layout" id="dmLayout">
           <nav class="dm-conversations" id="dmConversationList" aria-label="Conversations"><p class="feature-empty">Loading conversations…</p></nav>
-          <section class="dm-thread-panel" aria-label="Direct message conversation">
+          <section class="dm-thread-panel" id="dmThreadPanel" aria-label="Direct message conversation">
+            <button class="chat-back-button dm-conversation-back" id="dmConversationBackButton" type="button">← ALL CHATS</button>
             <h3 id="dmConversationTitle">Choose a member to start a private conversation</h3>
+            <div class="dm-call-actions" id="dmCallActions" hidden>
+              <button class="secondary-button" id="dmVoiceCallButton" type="button">VOICE CALL</button>
+              <button class="secondary-button" id="dmVideoCallButton" type="button">VIDEO CALL</button>
+            </div>
             <div class="chat-thread dm-thread" id="dmThread" tabindex="0" aria-live="polite"></div>
             <div class="reply-compose-slot" id="dmReplyPreview" hidden></div>
-            <form class="chat-compose" id="dmForm"><label class="visually-hidden" for="dmInput">Write a private message</label><input id="dmInput" maxlength="500" autocomplete="off" placeholder="Send a private message…" disabled><button type="submit" aria-label="Send private message" disabled>↑</button></form>
+            <form class="chat-compose" id="dmForm">
+              <label class="visually-hidden" for="dmInput">Write a private message or caption</label>
+              <input id="dmInput" maxlength="500" autocomplete="off" placeholder="Send a private message…" disabled>
+              <input class="visually-hidden" id="dmMediaInput" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/3gpp" disabled>
+              <button class="chat-attach-button" id="dmMediaButton" type="button" aria-label="Attach a photo or video" disabled>＋</button>
+              <button type="submit" aria-label="Send private message" disabled>↑</button>
+            </form>
+            <div class="chat-media-preview" id="dmMediaPreview" aria-live="polite" hidden></div>
+            <p class="chat-media-status" id="dmMediaStatus" role="status" aria-live="polite" hidden></p>
             <p class="chat-demo-note">Only the two participants can read messages here. Reporting a message shares its text with the facility owner for review.</p>
           </section>
         </div>
@@ -420,6 +514,12 @@
         <p class="overline">FACILITY CONTROL <span class="slash">/</span> MAIN OWNER ONLY</p>
         <h2>Ownership settings</h2>
         <p class="dialog-copy" id="currentSubOwnerStatus">No sub-owner is appointed.</p>
+        <section class="ownership-section" id="ownerMemberManagement">
+          <h3>Member accounts</h3>
+          <p class="dialog-copy">Permanently remove a member account. Their profile, messages, direct conversations, call history, and uploaded chat media will be deleted. They can join again with a new invite.</p>
+          <div class="managed-member-list" id="ownerMemberList" aria-live="polite"></div>
+          <p class="dialog-error" id="ownerMemberError" role="status"></p>
+        </section>
         <form class="dialog-form ownership-section" id="subOwnerForm">
           <h3>Appoint a sub-owner</h3>
           <p class="dialog-copy">The sub-owner can post announcements, review reports, delete reported messages, and temporarily mute members.</p>
@@ -492,6 +592,7 @@
     </dialog>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <button class="active-call-return" id="restoreCallButton" type="button" hidden>RETURN TO CALL</button>
     <script src="./config.js"></script>
     <script type="module" src="./app.js"></script>
     <script src="./install.js"></script>
