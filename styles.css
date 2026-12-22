@@ -212,6 +212,10 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .auth-form .primary-button { margin-top: 7px; }
 .auth-error { min-height: 16px; margin: 7px 0 0; color: #ff957d; font: 8px/1.5 var(--mono); }
 .auth-footnote { margin: 9px 0 0; padding-top: 13px; border-top: 1px solid var(--line); color: #69777e; font-size: 8px; line-height: 1.6; }
+.public-demo-access { margin-top: 16px; padding: 13px; border: 1px solid rgb(123 228 227 / 20%); border-radius: 4px; background: rgb(123 228 227 / 4%); }
+.public-demo-access > p:nth-child(2) { margin: 8px 0 6px; color: #a9b8bd; font: 9px/1.8 var(--mono); }
+.public-demo-access code { color: var(--cyan); }
+.public-demo-access small { color: #71818a; font-size: 8px; line-height: 1.5; }
 .auth-setup-note { margin: 12px 3px; color: #ffbd76; font: 8px/1.6 var(--mono); }
 .auth-setup-note code { color: #cce6e4; }
 .real-mode .demo-banner { border-color: rgb(123 228 227 / 12%); background: rgb(123 228 227 / 4%); }

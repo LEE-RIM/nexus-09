@@ -17,6 +17,8 @@ python -m http.server 8767 --bind 127.0.0.1
 
 Visit `http://127.0.0.1:8767/?demo=1`. Demo codes are `LAB-0427` and `ROOM-091`. Demo members and messages are fictional and local to the browser.
 
+On the public website, the sign-in screen also lists a demo ID and password. Entering them opens the same fictional browser-only demo; they are not real NEXUS-09 credentials and do not access Supabase member accounts or messages.
+
 At phone widths, navigation moves to a swipeable app-style bottom bar for easier one-handed use.
 
 ## Install on Android

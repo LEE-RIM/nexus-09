@@ -4,6 +4,8 @@ import { createReplyAction, createReplyPreview, createReplyQuote, loadReplyTarge
 import { initCalls } from "./call-client.js";
 
 const settings = window.NEXUS_CONFIG;
+const publicDemoHandle = "nexusdemo";
+const publicDemoSecret = "NEXUS09-DEMO";
 const supabase = createClient(settings.supabaseUrl, settings.supabaseAnonKey, {
   auth: { autoRefreshToken: true, persistSession: true, detectSessionInUrl: false }
 });
@@ -69,6 +71,7 @@ appShell.hidden = true;
 document.querySelector("#profileButton").hidden = true;
 document.querySelector("#authSetupNote").hidden = true;
 document.querySelector("#authSetupNote").textContent = "";
+document.querySelector("#publicDemoAccess").hidden = settings.nativeApp === true;
 document.querySelector("#accessDialog .dialog-copy").textContent =
   "Enter the secret room code given to you by the facility owner. Chat access expires after 30 minutes.";
 document.querySelector("#accessDialog .demo-code-hint").textContent = "THE ROOM CODE IS PRIVATE — ASK YOUR FACILITY OWNER.";
@@ -203,11 +206,20 @@ async function signIn(handle, secretCode) {
 
 document.querySelector("#loginForm").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const handle = document.querySelector("#loginHandle").value.trim().toLowerCase();
+  const secretCode = document.querySelector("#loginSecret").value;
+  if (!settings.nativeApp && handle === publicDemoHandle && secretCode === publicDemoSecret) {
+    const demoUrl = new URL(window.location.href);
+    demoUrl.searchParams.delete("invite");
+    demoUrl.searchParams.set("demo", "1");
+    window.location.assign(demoUrl.toString());
+    return;
+  }
   const form = event.currentTarget;
   showAuthError("");
   setFormBusy(form, true);
   try {
-    await signIn(document.querySelector("#loginHandle").value, document.querySelector("#loginSecret").value);
+    await signIn(handle, secretCode);
   } catch (error) {
     showAuthError(friendlyError(error, "Sign-in failed. Check your member ID and secret code."));
   } finally {
