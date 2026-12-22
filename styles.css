@@ -388,6 +388,9 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .call-actions { position: relative; z-index: 2; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 25px; }
 .call-action-button { min-width: 100px; min-height: 39px; padding: 0 12px; border: 1px solid #35454e; border-radius: 22px; background: #172128; color: #c3d0d4; font: 7px var(--mono); cursor: pointer; }
 .call-action-button:hover { border-color: rgb(123 228 227 / 44%); color: #d7f4f2; }
+.demo-call-video-placeholder { display: grid; width: 100%; min-height: 150px; margin-top: 18px; place-content: center; gap: 9px; border: 1px solid rgb(123 228 227 / 24%); border-radius: 5px; background: repeating-linear-gradient(135deg, #0b1115 0 12px, #0e171c 12px 24px); color: #a4e7e2; }
+.demo-call-video-placeholder strong { font: 8px var(--mono); letter-spacing: .8px; }
+.demo-call-video-placeholder small { color: #829398; font: 6px var(--mono); }
 .member-call-actions, .dm-call-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .member-call-actions[hidden], .dm-call-actions[hidden] { display: none; }
 .member-call-actions .secondary-button, .dm-call-actions .secondary-button { min-height: 32px; flex: 1; }

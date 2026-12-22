@@ -1,4 +1,4 @@
-const CACHE_NAME = "nexus-09-shell-v13";
+const CACHE_NAME = "nexus-09-shell-v14";
 const SHELL_FILES = [
   "./",
   "./index.html",
