@@ -1,4 +1,4 @@
-const CACHE_NAME = "nexus-09-shell-v12";
+const CACHE_NAME = "nexus-09-shell-v13";
 const SHELL_FILES = [
   "./",
   "./index.html",
@@ -22,7 +22,9 @@ const SHELL_PATHS = new Set(SHELL_FILES.map((file) => new URL(file, self.locatio
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_FILES))
+      .then((cache) => cache.addAll(
+        SHELL_FILES.map((file) => new Request(file, { cache: "reload" }))
+      ))
       .then(() => self.skipWaiting())
   );
 });
